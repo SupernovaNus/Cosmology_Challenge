@@ -70,8 +70,9 @@ class Scoring:
             reference_dir (str): The reference data directory name.
         """
         print("[*] Reading reference data")
-        reference_data_file = os.path.join(reference_dir, "test_label.npy")
-        self.reference_data = np.load(reference_data_file)
+        reference_data_file = os.path.join(reference_dir, "label_test.npy")
+        test_labels = np.load(reference_data_file)
+        self.reference_data = test_labels[:, :2]
 
     def load_ingestion_result(self, predictions_dir):
         """
@@ -113,7 +114,9 @@ class Scoring:
         # Compute the score for Phase 1.
         # The rank on the leaderboard is sorted by this.
         def _score_phase1(true_cosmo, infer_cosmo, errorbar):
-            return - np.sum((true_cosmo - infer_cosmo) ** 2 / errorbar ** 2 + np.log(errorbar), 1)
+            sq_error = (true_cosmo - infer_cosmo) ** 2
+            scale_factor = 1000  # This is a constant that scales the error term. May be tuned in the future.
+            return - np.sum(sq_error / errorbar ** 2 + np.log(errorbar**2) + scale_factor * sq_error, 1)
 
         # Compute the mean of the MSEs of 2 POIs (both are standardized).
         # This is only for reference on the leaderboard.
@@ -127,6 +130,17 @@ class Scoring:
         def _r2_phase1(true_cosmo, infer_cosmo):
             return r2_score(true_cosmo, infer_cosmo)
 
+        # Compute the fraction of times scalar mu is within intervals defined by vectors p16 and p84
+        def _coverage_phase1(mu, p16, p84):
+            """
+            Args:
+                * mu (array): The true \mu value.
+                * p16 (array): The 16th percentile.
+                * p84 (array): The 84th percentile.
+            """
+            coverage = np.mean((mu >= p16) & (mu <= p84), 0)
+            return coverage
+
         print("[*] Computing scores")
         means = np.array(self.ingestion_result["means"])
         errorbars = np.array(self.ingestion_result["errorbars"])
@@ -138,17 +152,23 @@ class Scoring:
         mse = _mse_phase1(self.reference_data, means)
         r2_coeff = _r2_phase1(self.reference_data, means)
 
+        p16 = means - errorbars
+        p84 = means + errorbars
+        avg_coverage = np.mean(_coverage_phase1(self.reference_data, p16, p84))
+
         print("------------------")
         print(f"Avg Score: {avg_score}")
         print(f"Avg Errorbar: {avg_errorbar}")
         print(f"Mean squared error: {mse}")
         print(f"R-squared: {r2_coeff}")
+        print(f"Avg Coverage: {avg_coverage}")
         print("------------------")
 
         self.scores_dict = {
             "avg_score": avg_score,
             "MSE": mse,
-            "R_squared": r2_coeff
+            "R_squared": r2_coeff,
+            "avg_coverage": avg_coverage
         }
 
     def write_scores(self, output_dir):
